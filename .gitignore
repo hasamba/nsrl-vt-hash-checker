@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.db
+scan_report.json
+*.log
+.vscode/
