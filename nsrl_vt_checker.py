@@ -7,10 +7,13 @@ import argparse
 import time
 import json
 import requests
+import tempfile
+import shutil
 from datetime import datetime
 
 # Database config
 DB_NAME = "nsrl_hashes.db"
+WHITELIST_DB_NAME = "whitelist.db"
 NSRL_DB_PATH = None  # Set during scan if using original NSRL database
 # VirusTotal Public API limit: 4 requests/min = 15s per request. Safe margin: 16s.
 VT_DELAY_SECONDS = 16 
@@ -45,6 +48,139 @@ def init_db():
     c.execute("PRAGMA journal_mode = MEMORY")
     conn.commit()
     return conn
+
+def init_whitelist_db():
+    """Initializes the whitelist database."""
+    conn = sqlite3.connect(WHITELIST_DB_NAME)
+    c = conn.cursor()
+    c.execute('''CREATE TABLE IF NOT EXISTS whitelist (sha1 TEXT PRIMARY KEY, description TEXT)''')
+    c.execute("CREATE INDEX IF NOT EXISTS idx_whitelist_sha1 ON whitelist(sha1)")
+    c.execute("PRAGMA synchronous = OFF")
+    c.execute("PRAGMA journal_mode = MEMORY")
+    conn.commit()
+    return conn
+
+def add_whitelist_hashes(file_path):
+    """Add hashes from a CSV/text file to the whitelist database."""
+    print(f"[*] Adding hashes to whitelist from {file_path}...")
+    conn = init_whitelist_db()
+    c = conn.cursor()
+
+    count = 0
+    start_time = time.time()
+
+    try:
+        with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
+            for line_num, line in enumerate(f, 1):
+                line = line.strip()
+                if not line or line.startswith('#'):
+                    continue
+
+                parts = line.split(',')
+                sha1 = parts[0].strip().upper()
+
+                # Validate SHA-1 (40 hex characters)
+                if len(sha1) == 40 and all(c in '0123456789ABCDEF' for c in sha1):
+                    description = parts[1].strip() if len(parts) > 1 else ""
+                    try:
+                        c.execute("INSERT OR IGNORE INTO whitelist (sha1, description) VALUES (?, ?)", (sha1, description))
+                        count += 1
+                    except Exception:
+                        continue
+                else:
+                    if line:
+                        print(f"[!] Warning: Invalid hash format at line {line_num}: {line[:40]}")
+
+    except FileNotFoundError:
+        print(f"[!] File not found: {file_path}")
+        return
+    except Exception as e:
+        print(f"[!] Error reading file: {e}")
+        return
+
+    conn.commit()
+    end_time = time.time()
+    print(f"[*] Added {count} hashes to whitelist in {end_time - start_time:.2f} seconds.")
+    conn.close()
+
+def scan_iso_to_whitelist(iso_path):
+    """Extract and scan all PE files from ISO image, adding hashes to whitelist."""
+    print(f"[*] Scanning ISO file: {iso_path}...")
+
+    if not os.path.exists(iso_path):
+        print(f"[!] Error: ISO file not found: {iso_path}")
+        return
+
+    # Mount ISO to temporary directory
+    temp_dir = tempfile.mkdtemp(prefix="iso_scan_")
+    print(f"[*] Mounting ISO to temporary directory: {temp_dir}")
+
+    try:
+        # Try to mount using PowerShell (Windows)
+        mount_cmd = f'powershell -Command "Mount-DiskImage -ImagePath \'{iso_path}\' -PassThru | Get-Volume | Get-DriveLetter | Select-Object -ExpandProperty DriveLetter"'
+        result = subprocess.run(mount_cmd, capture_output=True, text=True, timeout=30)
+
+        if result.returncode != 0:
+            print(f"[!] Error mounting ISO: {result.stderr}")
+            shutil.rmtree(temp_dir)
+            return
+
+        drive_letter = result.stdout.strip()
+        if not drive_letter:
+            print("[!] Error: Could not get drive letter for mounted ISO")
+            shutil.rmtree(temp_dir)
+            return
+
+        iso_mount_path = f"{drive_letter}:\\"
+        print(f"[*] ISO mounted at: {iso_mount_path}")
+
+        # Scan all PE files and add to whitelist
+        extensions = ('.exe', '.dll', '.sys')
+        conn = init_whitelist_db()
+        c = conn.cursor()
+
+        count = 0
+        start_time = time.time()
+
+        for root, dirs, files in os.walk(iso_mount_path):
+            for file in files:
+                if file.lower().endswith(extensions):
+                    filepath = os.path.join(root, file)
+                    print(f"[*] Hashing: {filepath}")
+
+                    file_hash = get_file_hash(filepath)
+
+                    if file_hash:
+                        try:
+                            c.execute("INSERT OR IGNORE INTO whitelist (sha1, description) VALUES (?, ?)",
+                                    (file_hash, f"ISO: {iso_path}"))
+                            count += 1
+                            if count % 100 == 0:
+                                conn.commit()
+                                print(f"[*] Added {count} hashes so far...")
+                        except Exception:
+                            continue
+
+        conn.commit()
+        end_time = time.time()
+        print(f"[*] Scan complete. Added {count} hashes from ISO in {end_time - start_time:.2f} seconds.")
+        conn.close()
+
+    except subprocess.TimeoutExpired:
+        print("[!] Error: ISO mount operation timed out")
+    except Exception as e:
+        print(f"[!] Error scanning ISO: {e}")
+    finally:
+        # Unmount ISO
+        try:
+            unmount_cmd = f'powershell -Command "Dismount-DiskImage -ImagePath \'{iso_path}\' -Confirm:$false"'
+            subprocess.run(unmount_cmd, capture_output=True, timeout=30)
+            print("[*] ISO unmounted")
+        except Exception as e:
+            print(f"[!] Warning: Could not unmount ISO: {e}")
+
+        # Clean up temp directory
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 def import_nsrl(nsrl_path):
     """Imports NSRL hashes from a CSV/Text file or SQLite database."""
@@ -255,7 +391,25 @@ def ensure_index(conn, table_name, column_name):
     except Exception as e:
         print(f"[!] Warning: Could not create index: {e}")
 
+def is_in_whitelist(sha1):
+    """Check if hash is in whitelist database."""
+    try:
+        if not os.path.exists(WHITELIST_DB_NAME):
+            return False
+        conn = sqlite3.connect(WHITELIST_DB_NAME)
+        cur = conn.cursor()
+        cur.execute("SELECT 1 FROM whitelist WHERE sha1 = ? LIMIT 1", (sha1,))
+        result = cur.fetchone() is not None
+        conn.close()
+        return result
+    except Exception:
+        return False
+
 def is_known_hash(conn, sha1, nsrl_conn=None, sha1_col="sha1"):
+    # Check whitelist first (fastest)
+    if is_in_whitelist(sha1):
+        return True
+
     if nsrl_conn:
         cur = nsrl_conn.cursor()
         # Get table name
@@ -491,6 +645,11 @@ def main():
     import_parser = subparsers.add_parser('import', help='Import NSRL hashes from file')
     import_parser.add_argument('--nsrl_path', required=True, help='Path to NSRL text/csv file')
 
+    # Whitelist Command
+    whitelist_parser = subparsers.add_parser('whitelist', help='Add hashes to whitelist database')
+    whitelist_parser.add_argument('--add', help='Path to CSV/text file with hashes to add to whitelist')
+    whitelist_parser.add_argument('--iso', help='Path to ISO image file to scan and add to whitelist')
+
     # Scan Command
     scan_parser = subparsers.add_parser('scan', help='Scan directory or file for PE files')
     scan_parser.add_argument('--scan_path', help='Root directory to scan (use either --scan_path or --file)')
@@ -505,6 +664,14 @@ def main():
 
     if args.command == 'import':
         import_nsrl(args.nsrl_path)
+    elif args.command == 'whitelist':
+        if args.add:
+            add_whitelist_hashes(args.add)
+        elif args.iso:
+            scan_iso_to_whitelist(args.iso)
+        else:
+            print("[!] Error: Please provide either --add or --iso")
+            sys.exit(1)
     elif args.command == 'scan':
         if not args.scan_path and not args.file:
             print("[!] Error: Please provide either --scan_path or --file")
