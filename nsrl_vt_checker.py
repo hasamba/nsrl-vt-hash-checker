@@ -10,13 +10,35 @@ import requests
 import tempfile
 import shutil
 from datetime import datetime
+from pathlib import Path
 
 # Database config
 DB_NAME = "nsrl_hashes.db"
 WHITELIST_DB_NAME = "whitelist.db"
 NSRL_DB_PATH = None  # Set during scan if using original NSRL database
 # VirusTotal Public API limit: 4 requests/min = 15s per request. Safe margin: 16s.
-VT_DELAY_SECONDS = 16 
+VT_DELAY_SECONDS = 16
+
+def load_env_file():
+    """Load environment variables from .env file if it exists."""
+    env_file = os.path.join(os.path.dirname(__file__), '.env')
+    if os.path.exists(env_file):
+        try:
+            with open(env_file, 'r') as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith('#') and '=' in line:
+                        key, value = line.split('=', 1)
+                        os.environ[key.strip()] = value.strip()
+            print("[*] Loaded environment variables from .env file")
+        except Exception as e:
+            print(f"[!] Warning: Could not load .env file: {e}")
+
+def get_vt_api_key(cli_key=None):
+    """Get VT API key from CLI argument or .env file."""
+    if cli_key:
+        return cli_key
+    return os.environ.get('VT_API_KEY')
 
 def get_file_hash(filepath):
     """Calculates SHA-1 hash of a file using PowerShell Get-FileHash."""
@@ -676,7 +698,10 @@ def main():
         if not args.scan_path and not args.file:
             print("[!] Error: Please provide either --scan_path or --file")
             sys.exit(1)
-        scan_system(args.scan_path, args.vt_api_key, args.output, args.unknowns_only, args.nsrl_db_path, args.file_types, args.file)
+        # Get VT API key from CLI or .env file
+        vt_key = get_vt_api_key(args.vt_api_key)
+        scan_system(args.scan_path, vt_key, args.output, args.unknowns_only, args.nsrl_db_path, args.file_types, args.file)
 
 if __name__ == "__main__":
+    load_env_file()
     main()
