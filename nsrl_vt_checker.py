@@ -427,25 +427,52 @@ def is_in_whitelist(sha1):
     except Exception:
         return False
 
+def _resolve_nsrl_table(nsrl_conn, sha1_col="sha1"):
+    """Find a TABLE (not view) in the NSRL DB that has the sha1 column.
+
+    NSRL modern.db has multiple tables (METADATA, FILE which is a view, etc.).
+    We must target the base table that actually stores the hash, otherwise
+    queries hit the wrong table and every lookup misses.
+    """
+    cur = nsrl_conn.cursor()
+    # Prefer METADATA (NSRL modern schema convention), then any table containing sha1.
+    cur.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    tables = [row[0] for row in cur.fetchall()]
+
+    preferred_order = ["METADATA", "metadata", "FILE", "file"]
+    ordered = [t for t in preferred_order if t in tables] + \
+              [t for t in tables if t not in preferred_order]
+
+    for table in ordered:
+        cur.execute(f"PRAGMA table_info({table})")
+        cols = [row[1].lower() for row in cur.fetchall()]
+        if sha1_col.lower() in cols:
+            return table
+    return None
+
+
 def is_known_hash(conn, sha1, nsrl_conn=None, sha1_col="sha1"):
     # Check whitelist first (fastest)
     if is_in_whitelist(sha1):
         return True
 
     if nsrl_conn:
-        cur = nsrl_conn.cursor()
-        # Get table name
-        cur.execute("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1")
-        table = cur.fetchone()
-        if not table:
-            return False
-        table_name = table[0]
-
-        # Ensure index exists on first query
-        if not hasattr(is_known_hash, '_index_created'):
+        # Resolve the correct base table once and cache it on the function.
+        if not hasattr(is_known_hash, '_table_name'):
+            table_name = _resolve_nsrl_table(nsrl_conn, sha1_col)
+            if not table_name:
+                print(f"[!] Error: No table with column '{sha1_col}' found in NSRL DB")
+                is_known_hash._table_name = None
+                return False
+            is_known_hash._table_name = table_name
             ensure_index(nsrl_conn, table_name, sha1_col)
-            is_known_hash._index_created = True
+            print(f"[*] NSRL lookups will use table: {table_name}")
 
+        table_name = is_known_hash._table_name
+        if not table_name:
+            return False
+
+        cur = nsrl_conn.cursor()
         cur.execute(f"SELECT 1 FROM {table_name} WHERE {sha1_col} = ? LIMIT 1", (sha1,))
         return cur.fetchone() is not None
     else:

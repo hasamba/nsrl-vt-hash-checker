@@ -22,26 +22,46 @@ This tool allows you to scan a Windows system for PE files (.exe, .dll, .sys), c
 
 ### Setup (One-time)
 
-Create an index on the NSRL database for fast lookups:
+Create an index on the NSRL database for fast lookups. The hash column lives on the `METADATA` base table in the modern RDS schema (`FILE` is a view), so index `METADATA(sha1)`:
 
 ```powershell
-sqlite3 "j:\NSRL\RDS_2026.03.1_modern_minimal\RDS_2026.03.1_modern_minimal.db" "CREATE INDEX idx_file_sha1 ON file(sha1);"
+sqlite3 "D:\NSRL\RDS_2026.03.1_modern.db" "CREATE INDEX IF NOT EXISTS idx_metadata_sha1 ON METADATA(sha1);"
+sqlite3 "D:\NSRL\RDS_2026.03.1_modern.db" "ANALYZE;"
 ```
 
-This is a one-time operation that significantly speeds up all future scans.
+This is a one-time operation that significantly speeds up all future scans. Only the SHA-1 index is needed — this tool only does SHA-1 lookups, so MD5/SHA-256 indexes are unnecessary and would waste tens of GB.
+
+#### Troubleshooting: "database or disk is full"
+
+Building the index requires a large temp sort file (tens of GB for the full NSRL set). By default SQLite writes temp files to `%TEMP%` on the **C: drive** — if C: is low on space you'll get `Error: database or disk is full` even when the DB drive has plenty of room. Redirect temp to the same drive as the DB before launching sqlite3:
+
+```cmd
+mkdir D:\NSRL\sqlite_tmp
+set SQLITE_TMPDIR=D:\NSRL\sqlite_tmp
+sqlite3 "D:\NSRL\RDS_2026.03.1_modern.db"
+```
+
+Then inside the prompt, optionally also set:
+
+```sql
+PRAGMA temp_store_directory = 'D:\NSRL\sqlite_tmp';
+PRAGMA temp_store = 1;
+CREATE INDEX IF NOT EXISTS idx_metadata_sha1 ON METADATA(sha1);
+ANALYZE;
+```
 
 ### Quick Start
 
 Scan a directory against the NSRL database:
 
 ```bash
-python nsrl_vt_checker.py scan --scan_path "C:\Windows\System32" --nsrl_db_path "j:\NSRL\RDS_2026.03.1_modern_minimal\RDS_2026.03.1_modern_minimal.db"
+python nsrl_vt_checker.py scan --scan_path "C:\Windows\System32" --nsrl_db_path "D:\NSRL\RDS_2026.03.1_modern.db"
 ```
 
 With VirusTotal checks for unknown files:
 
 ```bash
-python nsrl_vt_checker.py scan --scan_path "C:\Windows\System32" --nsrl_db_path "j:\NSRL\RDS_2026.03.1_modern_minimal\RDS_2026.03.1_modern_minimal.db" --vt_api_key "YOUR_API_KEY"
+python nsrl_vt_checker.py scan --scan_path "C:\Windows\System32" --nsrl_db_path "D:\NSRL\RDS_2026.03.1_modern.db" --vt_api_key "YOUR_API_KEY"
 ```
 
 ## Command Reference
@@ -60,38 +80,39 @@ python nsrl_vt_checker.py scan --scan_path "C:\Windows\System32" --nsrl_db_path 
 
 Scan System32 with VirusTotal checks:
 ```bash
-python nsrl_vt_checker.py scan --scan_path "C:\Windows\System32" --nsrl_db_path "j:\NSRL\RDS_2026.03.1_modern_minimal\RDS_2026.03.1_modern_minimal.db" --vt_api_key "YOUR_API_KEY" --output "results.json"
+python nsrl_vt_checker.py scan --scan_path "C:\Windows\System32" --nsrl_db_path "D:\NSRL\RDS_2026.03.1_modern.db" --vt_api_key "YOUR_API_KEY" --output "results.json"
 ```
 
 Scan with only unknown files in report:
 ```bash
-python nsrl_vt_checker.py scan --scan_path "C:\Windows\System32" --nsrl_db_path "j:\NSRL\RDS_2026.03.1_modern_minimal\RDS_2026.03.1_modern_minimal.db" --unknowns_only
+python nsrl_vt_checker.py scan --scan_path "C:\Windows\System32" --nsrl_db_path "D:\NSRL\RDS_2026.03.1_modern.db" --unknowns_only
 ```
 
 Scan only .exe files:
 ```bash
-python nsrl_vt_checker.py scan --scan_path "C:\Windows\System32" --nsrl_db_path "j:\NSRL\RDS_2026.03.1_modern_minimal\RDS_2026.03.1_modern_minimal.db" --file_types "exe"
+python nsrl_vt_checker.py scan --scan_path "C:\Windows\System32" --nsrl_db_path "D:\NSRL\RDS_2026.03.1_modern.db" --file_types "exe"
 ```
 
 Scan only .exe and .dll files:
 ```bash
-python nsrl_vt_checker.py scan --scan_path "C:\Windows\System32" --nsrl_db_path "j:\NSRL\RDS_2026.03.1_modern_minimal\RDS_2026.03.1_modern_minimal.db" --file_types "exe,dll"
+python nsrl_vt_checker.py scan --scan_path "C:\Windows\System32" --nsrl_db_path "D:\NSRL\RDS_2026.03.1_modern.db" --file_types "exe,dll"
 ```
 
 Scan a single file:
 ```bash
-python nsrl_vt_checker.py scan --file "C:\Windows\System32\kernel32.dll" --nsrl_db_path "j:\NSRL\RDS_2026.03.1_modern_minimal\RDS_2026.03.1_modern_minimal.db"
+python nsrl_vt_checker.py scan --file "C:\Windows\System32\kernel32.dll" --nsrl_db_path "D:\NSRL\RDS_2026.03.1_modern.db"
 ```
 
 Scan a single file with VirusTotal check:
 ```bash
-python nsrl_vt_checker.py scan --file "C:\Windows\System32\unknown.dll" --nsrl_db_path "j:\NSRL\RDS_2026.03.1_modern_minimal\RDS_2026.03.1_modern_minimal.db" --vt_api_key "YOUR_API_KEY"
+python nsrl_vt_checker.py scan --file "C:\Windows\System32\unknown.dll" --nsrl_db_path "D:\NSRL\RDS_2026.03.1_modern.db" --vt_api_key "YOUR_API_KEY"
 ```
 
 ## Performance Notes
 
 - **File hashing**: Uses PowerShell's `Get-FileHash` for speed
-- **Database queries**: Create an index on the SHA-1 column for fast lookups on large databases (160GB+)
+- **Database queries**: Create an index on `METADATA(sha1)` for fast lookups on the modern NSRL RDS (160GB+). Run `ANALYZE` once after building the index so the query planner uses it.
+- **Table resolution**: The script auto-detects the correct base table holding `sha1` (prefers `METADATA`, falls back to any table with a `sha1` column). On first lookup it prints the table it picked, e.g. `[*] NSRL lookups will use table: METADATA`.
 - **VirusTotal**: Rate limited to 4 requests/minute (16 second delay per request)
 
 ## Output Format
