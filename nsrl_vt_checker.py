@@ -473,7 +473,10 @@ def is_known_hash(conn, sha1, nsrl_conn=None, sha1_col="sha1"):
             return False
 
         cur = nsrl_conn.cursor()
-        cur.execute(f"SELECT 1 FROM {table_name} WHERE {sha1_col} = ? LIMIT 1", (sha1,))
+        # NSRL modern.db stores sha1 lowercase; PowerShell Get-FileHash returns
+        # uppercase. SQLite TEXT comparison is case-sensitive, so lowercase the
+        # probe (not the column — that would defeat the index).
+        cur.execute(f"SELECT 1 FROM {table_name} WHERE {sha1_col} = ? LIMIT 1", (sha1.lower(),))
         return cur.fetchone() is not None
     else:
         cur = conn.cursor()
