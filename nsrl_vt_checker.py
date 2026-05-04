@@ -604,73 +604,73 @@ def scan_system(scan_path, vt_key, output_file, unknowns_only=False, nsrl_db_pat
         else:
             # Directory scan
             for root, dirs, files in os.walk(scan_path):
-            for file in files:
-                if file.lower().endswith(extensions):
-                    filepath = os.path.join(root, file)
-                    processed_count += 1
+                for file in files:
+                    if file.lower().endswith(extensions):
+                        filepath = os.path.join(root, file)
+                        processed_count += 1
 
-                    print(f"[*] Scanning: {filepath}")
+                        print(f"[*] Scanning: {filepath}")
 
-                    file_hash = get_file_hash(filepath)
+                        file_hash = get_file_hash(filepath)
 
-                    if not file_hash:
-                        # Not a PE file or unreadable
-                        continue
+                        if not file_hash:
+                            # Not a PE file or unreadable
+                            continue
 
-                    # Check NSRL database
-                    is_known = is_known_hash(None, file_hash, nsrl_conn)
-                    
-                    if is_known:
-                        status = "NSRL_KNOWN"
-                        vt_result = "Skipped (Known)"
-                    else:
-                        status = "UNKNOWN"
-                        unknown_count += 1
-                        
-                        # Check VT
-                        if vt_key:
-                            print(f"\n[?] Unknown hash found: {file_hash}. Querying VirusTotal...", end='')
-                            vt_res = query_virustotal(vt_key, file_hash)
-                            
-                            if vt_res['status'] == 'rate_limit':
-                                print("\n[!] VT Rate limit reached. Waiting 60s...")
-                                time.sleep(60)
+                        # Check NSRL database
+                        is_known = is_known_hash(None, file_hash, nsrl_conn)
+
+                        if is_known:
+                            status = "NSRL_KNOWN"
+                            vt_result = "Skipped (Known)"
+                        else:
+                            status = "UNKNOWN"
+                            unknown_count += 1
+
+                            # Check VT
+                            if vt_key:
+                                print(f"\n[?] Unknown hash found: {file_hash}. Querying VirusTotal...", end='')
                                 vt_res = query_virustotal(vt_key, file_hash)
 
-                            if vt_res['status'] == 'found':
-                                mal_count = vt_res['malicious']
-                                vt_result = f"Found (Malicious: {mal_count})"
-                                if mal_count > 0:
-                                    malicious_candidates += 1
-                                    print(f" -> [!] MALICIOUS ({mal_count} engines)")
-                                else:
-                                    print(" -> Clean")
-                            elif vt_res['status'] == 'not_found':
-                                vt_result = "Not Found in VT"
-                                print(" -> Not found in VT")
-                            else:
-                                vt_result = f"Error: {vt_res.get('code') or vt_res.get('message')}"
-                                print(f" -> API Error")
-                            
-                            # Rate limit sleep
-                            time.sleep(VT_DELAY_SECONDS)
-                        else:
-                            vt_result = "Skipped (No Key)"
-                            print(" -> Unknown (No VT Key)")
+                                if vt_res['status'] == 'rate_limit':
+                                    print("\n[!] VT Rate limit reached. Waiting 60s...")
+                                    time.sleep(60)
+                                    vt_res = query_virustotal(vt_key, file_hash)
 
-                    # Record Result
-                    entry = {
-                        "path": filepath,
-                        "sha1": file_hash,
-                        "status": status,
-                        "vt_check": vt_result
-                    }
-                    
-                    if unknowns_only:
-                        if status == "UNKNOWN":
+                                if vt_res['status'] == 'found':
+                                    mal_count = vt_res['malicious']
+                                    vt_result = f"Found (Malicious: {mal_count})"
+                                    if mal_count > 0:
+                                        malicious_candidates += 1
+                                        print(f" -> [!] MALICIOUS ({mal_count} engines)")
+                                    else:
+                                        print(" -> Clean")
+                                elif vt_res['status'] == 'not_found':
+                                    vt_result = "Not Found in VT"
+                                    print(" -> Not found in VT")
+                                else:
+                                    vt_result = f"Error: {vt_res.get('code') or vt_res.get('message')}"
+                                    print(f" -> API Error")
+
+                                # Rate limit sleep
+                                time.sleep(VT_DELAY_SECONDS)
+                            else:
+                                vt_result = "Skipped (No Key)"
+                                print(" -> Unknown (No VT Key)")
+
+                        # Record Result
+                        entry = {
+                            "path": filepath,
+                            "sha1": file_hash,
+                            "status": status,
+                            "vt_check": vt_result
+                        }
+
+                        if unknowns_only:
+                            if status == "UNKNOWN":
+                                results.append(entry)
+                        else:
                             results.append(entry)
-                    else:
-                        results.append(entry)
 
     except KeyboardInterrupt:
         print("\n[!] Scan interrupted by user.")
