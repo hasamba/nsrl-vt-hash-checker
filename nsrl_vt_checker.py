@@ -702,6 +702,11 @@ def main():
     whitelist_parser.add_argument('--add', help='Path to CSV/text file with hashes to add to whitelist')
     whitelist_parser.add_argument('--iso', help='Path to ISO image file to scan and add to whitelist')
 
+    # Lookup Command (debug helper to verify DB lookups without hashing a file)
+    lookup_parser = subparsers.add_parser('lookup', help='Look up a SHA-1 hash directly in the NSRL DB')
+    lookup_parser.add_argument('--sha1', required=True, help='SHA-1 hash (uppercase or lowercase)')
+    lookup_parser.add_argument('--nsrl_db_path', required=True, help='Path to NSRL SQLite database')
+
     # Scan Command
     scan_parser = subparsers.add_parser('scan', help='Scan directory or file for PE files')
     scan_parser.add_argument('--scan_path', help='Root directory to scan (use either --scan_path or --file)')
@@ -724,6 +729,18 @@ def main():
         else:
             print("[!] Error: Please provide either --add or --iso")
             sys.exit(1)
+    elif args.command == 'lookup':
+        if not os.path.exists(args.nsrl_db_path):
+            print(f"[!] Error: NSRL database not found: {args.nsrl_db_path}")
+            sys.exit(1)
+        nsrl_conn = sqlite3.connect(args.nsrl_db_path)
+        sha1 = args.sha1.strip().upper()
+        if len(sha1) != 40 or not all(c in '0123456789ABCDEF' for c in sha1):
+            print(f"[!] Error: '{args.sha1}' is not a valid SHA-1 hash (40 hex chars)")
+            sys.exit(1)
+        found = is_known_hash(None, sha1, nsrl_conn)
+        print(f"[*] Hash {sha1} -> {'NSRL_KNOWN' if found else 'UNKNOWN'}")
+        nsrl_conn.close()
     elif args.command == 'scan':
         if not args.scan_path and not args.file:
             print("[!] Error: Please provide either --scan_path or --file")
